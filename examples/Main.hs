@@ -30,4 +30,4 @@ printCategory category = do
   putStr " "
   case categoryApplicability category of
     Unsupported -> putStrLn "unsupported"
-    AppliesTo types -> T.putStrLn (mconcat (NE.intersperse " " types))
+    AppliesTo types -> T.putStrLn (foldMap id (NE.intersperse " " types))

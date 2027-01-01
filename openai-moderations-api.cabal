@@ -4,6 +4,7 @@ version: 0.1.0.0
 synopsis: Offline JSON protocol for OpenAI Moderations
 description: Typed request and response codecs with request-aware result validation.
 category: Web
+maintainer: https://github.com/black-belt-badger/openai-moderations/issues
 license: NONE
 build-type: Simple
 tested-with: GHC ==9.10.3

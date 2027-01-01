@@ -18,4 +18,6 @@ jobs:
       - run: cabal build --enable-tests --only-dependencies
       - run: cabal check --ignore=license-none
       - run: cabal test --offline --test-show-details=direct
+      - name: Compile the replay example against the public library
+        run: cabal exec --offline -- ghc -i -fno-code -package openai-moderations-api examples/Main.hs
       - run: cabal sdist
