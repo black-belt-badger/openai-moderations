@@ -1,0 +1,7 @@
+{
+  "model": "omni-moderation-latest",
+  "input": [
+    "tea",
+    "coffee"
+  ]
+}
