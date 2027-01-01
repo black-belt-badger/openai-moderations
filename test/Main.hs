@@ -5,6 +5,7 @@ import Control.Monad (unless)
 import Data.Aeson
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
+import qualified Data.ByteString.Lazy.Char8 as Bytes
 import Data.Either (isLeft)
 import Data.List.NonEmpty (NonEmpty (..))
 import OpenAI.Moderations
@@ -17,6 +18,20 @@ main = do
   golden "image" [False] [["image"]] [Unsupported]
   request <- fixture "text" "request" >>= decoded . eitherDecode
   bytes <- fixture "text" "reply"
+  let rawScore token = Bytes.pack (replaceScore (Bytes.unpack bytes))
+        where
+          replaceScore ('0':'.':'0':'1':rest) = token ++ rest
+          replaceScore (c:rest) = c : replaceScore rest
+          replaceScore [] = error "Expected violence score in fixture"
+      overflow = "1e18446744073709551616"
+  check "raw positive exponent overflow" (isLeft (decodeResponseFor request (rawScore overflow)))
+  check "raw negative exponent overflow"
+    (isLeft (decodeResponseFor request (rawScore "1e-18446744073709551616")))
+  check "ordinary exponent is accepted"
+    (either (const False) (const True) (decodeResponseFor request (rawScore "1E-2")))
+  check "exponent-like text is ignored"
+    (either (const False) (const True) (decodeResponseFor request
+      ("{\"future\":\"escaped quote \\\" " <> Bytes.pack overflow <> "\"," <> BL.drop 1 bytes)))
   reply <- decoded (eitherDecode bytes)
   let row = firstRow reply
       keys = case row of

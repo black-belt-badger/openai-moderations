@@ -16,6 +16,8 @@ import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser)
 import qualified Data.ByteString.Lazy as BL
+import qualified Data.ByteString.Lazy.Char8 as Bytes
+import Data.Char (digitToInt, isDigit)
 import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
@@ -189,9 +191,54 @@ validateCardinality request response
       TextBatch values -> NE.length values
       _ -> 1
 
+-- Aeson 2.2.5.1 accumulates exponents in Int. Check number tokens before
+-- decoding, including the fractional digit adjustment to the exponent.
+-- Aeson still validates the JSON syntax.
+checkNumberExponents :: BL.ByteString -> Either String ()
+checkNumberExponents = scan
+  where
+    scan bytes = case Bytes.uncons bytes of
+      Nothing -> Right ()
+      Just ('"', rest) -> skipString rest
+      Just (c, _) | isDigit c -> number bytes
+      Just (_, rest) -> scan rest
+
+    skipString bytes = case Bytes.uncons (Bytes.dropWhile ordinary bytes) of
+      Just ('\\', rest) -> skipString (Bytes.drop 1 rest)
+      Just ('"', rest) -> scan rest
+      _ -> Right ()
+    ordinary c = c /= '"' && c /= '\\'
+
+    number bytes =
+      case Bytes.uncons (Bytes.dropWhile isDigit bytes) of
+        Just ('.', rest) ->
+          let (fraction, remaining) = Bytes.span isDigit rest
+          in exponentPart (toInteger (Bytes.length fraction)) remaining
+        _ -> exponentPart 0 (Bytes.dropWhile isDigit bytes)
+
+    exponentPart fraction bytes = case Bytes.uncons bytes of
+      Just (c, rest) | c == 'e' || c == 'E' -> case Bytes.uncons rest of
+        Just ('-', digits) -> checkExponent negate fraction digits
+        Just ('+', digits) -> checkExponent id fraction digits
+        _ -> checkExponent id fraction rest
+      _ -> scan bytes
+
+    checkExponent sign fraction bytes = do
+      let (digits, remaining) = Bytes.span isDigit bytes
+          limit = toInteger (maxBound :: Int)
+          -- Saturate to keep the accumulator bounded even for long tokens.
+          magnitude = Bytes.foldl' (\acc c -> min (limit + 1)
+            (10 * acc + toInteger (digitToInt c))) 0 digits
+      when (magnitude > limit || sign magnitude - fraction < negate limit) $
+        Left "JSON number exponent exceeds supported range"
+      scan remaining
+
 -- | Decode a complete response and check its result count before returning it.
+-- Use this entry point for raw replies to check exponents before Aeson converts
+-- numbers to 'Scientific'.
 decodeResponseFor :: Request -> BL.ByteString -> Either String Response
 decodeResponseFor request bytes = do
+  checkNumberExponents bytes
   response <- eitherDecode bytes
   validateCardinality request response
   pure response
