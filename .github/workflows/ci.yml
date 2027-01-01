@@ -15,9 +15,18 @@ jobs:
           ghc-version: '9.10.3'
           cabal-version: '3.16.1.0'
       - run: cabal update
-      - run: cabal build --enable-tests --only-dependencies
+      - run: cabal build all --enable-tests --only-dependencies
       - run: cabal check --ignore=license-none
-      - run: cabal test --offline --test-show-details=direct
+      - run: cabal check --ignore=license-none
+        working-directory: demo
+      - run: cabal build all --offline --enable-tests
+      - name: Test with only loopback networking
+        run: |
+          sudo unshare --net bash -c '
+            ip link set lo up
+            exec runuser -u "$1" -- env -u OPENAI_API_KEY -u OPENAI_RUN_LIVE \
+              PATH="$2" HOME="$3" cabal test all --offline --test-show-details=direct
+          ' bash "$USER" "$PATH" "$HOME"
       - name: Compile the replay example against the public library
-        run: cabal exec --offline -- ghc -i -fno-code -package openai-moderations-api examples/Main.hs
-      - run: cabal sdist
+        run: cabal exec --offline --project-dir="$PWD" -- ghc -i -fno-code -package openai-moderations-api examples/Main.hs
+      - run: cabal sdist all
