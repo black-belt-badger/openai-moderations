@@ -32,10 +32,9 @@ test-suite loopback
   type: exitcode-stdio-1.0
   main-is: Loopback.hs
   hs-source-dirs: test
-  other-modules: Adapter
   ghc-options: -threaded
   build-depends: http-client ==0.7.19, http-types ==0.12.6, wai ==3.2.5,
-                 warp ==3.4.23, text >=2.1 && <2.2
+                 warp ==3.4.23, text >=2.1 && <2.2, openai-moderations-api:client
 
 test-suite replay
   import: settings

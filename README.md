@@ -18,9 +18,33 @@ that case conveys no safety conclusion. Only the two illicit flags may be
 null. JSON round trips preserve extensions, including future category
 fields and modality strings.
 
-The package covers the ordinary text/image protocol. The scope excludes
-transport, installed commands, audio, streaming, Batch, and restricted
-single-image classification.
+The package covers ordinary text and image inputs. Audio, streaming, Batch
+and restricted single-image classification are outside this scope.
+
+## Optional HTTP client
+
+Depend on `openai-moderations-api:{openai-moderations-api,client}` to import
+both the protocol and `OpenAI.Moderations.Client`. The client is a public
+sublibrary in this package, so both components share a version. The default
+library retains its protocol-only dependencies.
+
+`submit` takes a validated request. `submitJSON` first decodes scripted input
+and rejects invalid requests before opening a connection. With a TLS manager
+that verifies the server certificate, `openAIClient` sends to the fixed OpenAI
+HTTPS endpoint. Pass the caller's token explicitly. For local checks,
+`loopbackClient` uses IPv4 loopback, without proxy or authorization.
+
+The client disables redirects, bounds response bodies to 8 MiB after
+decompression and applies a 15-second deadline to the complete hosted
+exchange. Loopback takes an explicit deadline in microseconds. Errors distinguish invalid requests,
+incompatible replies, deadlines, large replies, rate limits, other statuses
+and transport failures. Errors omit authorization and payloads.
+
+`examples/Client.hs` builds against both public components and submits a
+synthetic mixed text and image request to a local fixture peer. With the
+client example installed, run `moderation-client-example LOOPBACK_PORT`
+against a peer returning `test/fixtures/mixed-reply.json` for
+`POST /v1/moderations`. It prints `[False]`.
 
 ## Local checks
 
