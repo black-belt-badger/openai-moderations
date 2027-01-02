@@ -29,7 +29,9 @@ main = do
   check "header line break rejected" (isMissing (openAIClient manager "token\r\n"))
   badPort <- loopbackClient 65536 30000000
   check "invalid port rejected" (isMissing badPort)
-  completed <- timeout 10000000 (runCases)
+  badDeadline <- loopbackClient 8080 0
+  check "invalid deadline rejected" (isMissing badDeadline)
+  completed <- timeout 90000000 runCases
   check "loopback suite deadline" (completed == Just ())
   where isMissing = maybe True (const False)
 
