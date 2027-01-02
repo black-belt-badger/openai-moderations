@@ -36,7 +36,7 @@ HTTPS endpoint. Pass the caller's token explicitly. For local checks,
 
 The client disables redirects, bounds response bodies to 8 MiB after
 decompression and applies a 15-second deadline to the complete hosted
-exchange or two seconds for loopback. Errors distinguish invalid requests,
+exchange. Loopback takes an explicit deadline in microseconds. Errors distinguish invalid requests,
 incompatible replies, deadlines, large replies, rate limits, other statuses
 and transport failures. Errors omit authorization and payloads.
 

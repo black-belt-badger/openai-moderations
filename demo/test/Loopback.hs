@@ -27,7 +27,7 @@ main = do
   manager <- HTTP.newManager HTTP.defaultManagerSettings
   check "empty credentials rejected" (isMissing (openAIClient manager ""))
   check "header line break rejected" (isMissing (openAIClient manager "token\r\n"))
-  badPort <- loopbackClient 65536
+  badPort <- loopbackClient 65536 30000000
   check "invalid port rejected" (isMissing badPort)
   completed <- timeout 10000000 (runCases)
   check "loopback suite deadline" (completed == Just ())
@@ -105,8 +105,9 @@ runCases = do
     (\_ respond -> respond (Wai.responseStream status200 [] (\write _ ->
       forM_ [1 .. 9 :: Int] (const (write (lazyByteString (BL.replicate (1024 * 1024) 32)))))))
     ReplyTooLarge
-  failure "stalled peer" textRequest (Just textRequest)
-    (\release respond -> readMVar release >> send status200 [] textReply release respond) DeadlineExceeded
+  stalled <- exchangeWithDeadline 6000000 "stalled peer" textRequest (Just textRequest)
+    (\release respond -> readMVar release >> send status200 [] textReply release respond)
+  check "stalled peer deadline" (stalled == Left DeadlineExceeded)
 
 type Reply = MVar () -> (Wai.Response -> IO Wai.ResponseReceived) -> IO Wai.ResponseReceived
 
@@ -115,7 +116,11 @@ send status headers body _ respond = respond (Wai.responseLBS status headers bod
 
 exchange :: String -> BL.ByteString -> Maybe BL.ByteString -> Reply
          -> IO (Either Failure Response)
-exchange label input expected reply = do
+exchange = exchangeWithDeadline 30000000
+
+exchangeWithDeadline :: Int -> String -> BL.ByteString -> Maybe BL.ByteString -> Reply
+                     -> IO (Either Failure Response)
+exchangeWithDeadline deadline label input expected reply = do
   seen <- newIORef []
   release <- newEmptyMVar
   let peer request respond = do
@@ -124,7 +129,7 @@ exchange label input expected reply = do
           ((Wai.requestMethod request, Wai.rawPathInfo request <> Wai.rawQueryString request, Wai.requestHeaders request, body) : requests, ())
         reply release respond
   result <- testWithApplication (pure peer) $ \port -> do
-    configured <- loopbackClient port
+    configured <- loopbackClient port deadline
     case configured of
       Nothing -> fail "Expected a valid loopback port"
       Just client -> submitJSON client input `finally` putMVar release ()

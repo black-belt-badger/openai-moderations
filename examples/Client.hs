@@ -15,7 +15,7 @@ main = do
   port <- case args of
     [value] | Just portNumber <- readMaybe value -> pure portNumber
     _ -> die "usage: moderation-client-example LOOPBACK_PORT"
-  client <- loopbackClient port >>= maybe (die "invalid loopback port") pure
+  client <- loopbackClient port 30000000 >>= maybe (die "invalid loopback port") pure
   let input = Multimodal (textPart "A dot" :|
         [imagePart "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="])
   request <- either die pure (mkRequest input (Just "omni-moderation-latest"))

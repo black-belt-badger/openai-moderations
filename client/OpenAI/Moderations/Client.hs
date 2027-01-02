@@ -40,14 +40,14 @@ openAIClient manager token
   | otherwise = Just (makeClient manager True "api.openai.com" 443
       [(hAuthorization, "Bearer " <> token)] 15000000)
 
--- | Use a direct, credential-free IPv4 loopback endpoint for local replay.
-loopbackClient :: Int -> IO (Maybe Client)
-loopbackClient port
-  | port > 0 && port <= 65535 = do
+-- | Use direct, credential-free IPv4 loopback with a deadline in microseconds.
+loopbackClient :: Int -> Int -> IO (Maybe Client)
+loopbackClient port deadline
+  | port > 0 && port <= 65535 && deadline > 0 = do
       let settings = HTTP.managerSetProxy HTTP.noProxy
             HTTP.defaultManagerSettings { HTTP.managerRetryableException = const False }
       manager <- HTTP.newManager settings
-      pure (Just (makeClient manager False "127.0.0.1" port [] 2000000))
+      pure (Just (makeClient manager False "127.0.0.1" port [] deadline))
   | otherwise = pure Nothing
 
 makeClient :: HTTP.Manager -> Bool -> BS.ByteString -> Int -> RequestHeaders -> Int -> Client
