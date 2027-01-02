@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
-import Adapter (Failure(..), submit)
+import OpenAI.Moderations.Client (Failure(..), loopbackClient, openAIClient, submitJSON)
 import Control.Concurrent.MVar
 import Control.Exception (finally)
 import Control.Monad (forM_, unless)
@@ -9,6 +9,7 @@ import Data.Aeson hiding (Result)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString as BS
+import Data.ByteString.Builder (lazyByteString)
 import Data.IORef
 import qualified Data.List.NonEmpty as NE
 import Data.Text (Text)
@@ -23,19 +24,22 @@ import System.Timeout (timeout)
 main :: IO ()
 main = do
   mapM_ unsetEnv ["OPENAI_API_KEY", "OPENAI_RUN_LIVE"]
-  let settings = HTTP.managerSetProxy HTTP.noProxy
-        HTTP.defaultManagerSettings { HTTP.managerRetryableException = const False }
-  manager <- HTTP.newManager settings
-  completed <- timeout 10000000 (runCases manager)
+  manager <- HTTP.newManager HTTP.defaultManagerSettings
+  check "empty credentials rejected" (isMissing (openAIClient manager ""))
+  check "header line break rejected" (isMissing (openAIClient manager "token\r\n"))
+  badPort <- loopbackClient 65536
+  check "invalid port rejected" (isMissing badPort)
+  completed <- timeout 10000000 (runCases)
   check "loopback suite deadline" (completed == Just ())
+  where isMissing = maybe True (const False)
 
-runCases :: HTTP.Manager -> IO ()
-runCases manager = do
+runCases :: IO ()
+runCases = do
   forM_ [("text", [False]), ("batch", [False, True]), ("mixed", [False]), ("image", [False])] $
     \(name, flags) -> do
       input <- fixture name "request"
       reply <- fixture name "reply"
-      response <- exchange manager name input (Just input) (send status200 [] reply)
+      response <- exchange name input (Just input) (send status200 [] reply)
         >>= either (fail . show) pure
       expected <- parse reply
       let rows = responseResults response
@@ -71,33 +75,37 @@ runCases manager = do
         . field "categories" (field "future/category" (const (object [])))
         . field "category_applied_input_types" (field "violence" (const (toJSON ["text", "future" :: String]))))
         future
-  result <- exchange manager "omitted model and future keys" omitted (Just omitted)
+  result <- exchange "omitted model and future keys" omitted (Just omitted)
     (send status200 [] (encode withFuture)) >>= either (fail . show) pure
   check "future keys and modality retained" (toJSON result == withFuture
     && map (\row -> categoryAppliedInputTypes (category row "violence")) (responseResults result)
       == [["text", "future"]])
-  failure manager "invalid input" invalid Nothing (send status200 [] textReply) InvalidRequest
+  failure "invalid input" invalid Nothing (send status200 [] textReply) InvalidRequest
   forM_ ["categories", "category_scores", "category_applied_input_types"] $ \key ->
-    failure manager "missing map" omitted (Just omitted)
+    failure "missing map" omitted (Just omitted)
       (send status200 [] (encode (onRow (remove key) future))) InvalidReply
-  failure manager "score outside unit interval" omitted (Just omitted)
+  failure "score outside unit interval" omitted (Just omitted)
     (send status200 [] (encode (onRow (field "category_scores"
       (field "violence" (const (Number 1.01)))) future))) InvalidReply
   let (prefix, token) = BS.breakSubstring "0.01" (BL.toStrict textReply)
   check "overflow replacement found" (not (BS.null token))
-  failure manager "raw exponent overflow" omitted (Just omitted)
+  failure "raw exponent overflow" omitted (Just omitted)
     (send status200 [] (BL.fromStrict (prefix <> "1e18446744073709551616" <> BS.drop 4 token))) InvalidReply
-  failure manager "wrong cardinality" batchRequest (Just batchRequest)
+  failure "wrong cardinality" batchRequest (Just batchRequest)
     (send status200 [] textReply) InvalidReply
-  failure manager "malformed error body" omitted (Just omitted)
+  failure "malformed error body" omitted (Just omitted)
     (send status400 [] "{\"error\":\"private-reply") (UnexpectedStatus 400)
-  failure manager "rate limit" omitted (Just omitted)
+  failure "rate limit" omitted (Just omitted)
     (send status429 [("Retry-After", "1")] "private-reply") RateLimited
-  failure manager "redirect" omitted (Just omitted)
+  failure "redirect" omitted (Just omitted)
     (send status307 [(hLocation, "/redirect-target")] "private-reply") (UnexpectedStatus 307)
-  failure manager "truncated success" omitted (Just omitted)
+  failure "truncated success" omitted (Just omitted)
     (send status200 [] truncated) InvalidReply
-  failure manager "stalled peer" textRequest (Just textRequest)
+  failure "oversized chunked response" omitted (Just omitted)
+    (\_ respond -> respond (Wai.responseStream status200 [] (\write _ ->
+      forM_ [1 .. 9 :: Int] (const (write (lazyByteString (BL.replicate (1024 * 1024) 32)))))))
+    ReplyTooLarge
+  failure "stalled peer" textRequest (Just textRequest)
     (\release respond -> readMVar release >> send status200 [] textReply release respond) DeadlineExceeded
 
 type Reply = MVar () -> (Wai.Response -> IO Wai.ResponseReceived) -> IO Wai.ResponseReceived
@@ -105,9 +113,9 @@ type Reply = MVar () -> (Wai.Response -> IO Wai.ResponseReceived) -> IO Wai.Resp
 send :: Status -> ResponseHeaders -> BL.ByteString -> Reply
 send status headers body _ respond = respond (Wai.responseLBS status headers body)
 
-exchange :: HTTP.Manager -> String -> BL.ByteString -> Maybe BL.ByteString -> Reply
+exchange :: String -> BL.ByteString -> Maybe BL.ByteString -> Reply
          -> IO (Either Failure Response)
-exchange manager label input expected reply = do
+exchange label input expected reply = do
   seen <- newIORef []
   release <- newEmptyMVar
   let peer request respond = do
@@ -115,8 +123,11 @@ exchange manager label input expected reply = do
         atomicModifyIORef' seen $ \requests ->
           ((Wai.requestMethod request, Wai.rawPathInfo request <> Wai.rawQueryString request, Wai.requestHeaders request, body) : requests, ())
         reply release respond
-  result <- testWithApplication (pure peer) $ \port ->
-    submit manager port input `finally` putMVar release ()
+  result <- testWithApplication (pure peer) $ \port -> do
+    configured <- loopbackClient port
+    case configured of
+      Nothing -> fail "Expected a valid loopback port"
+      Just client -> submitJSON client input `finally` putMVar release ()
   requests <- readIORef seen
   case (expected, requests) of
     (Nothing, []) -> pure ()
@@ -127,15 +138,14 @@ exchange manager label input expected reply = do
       check (label ++ " request metadata")
         (verb == methodPost && path == "/v1/moderations"
           && lookup hContentType headers == Just "application/json"
-          && lookup "X-Moderation-Test" headers == Just "synthetic-only"
           && lookup hAuthorization headers == Nothing)
     _ -> fail (label ++ " unexpected request count " ++ show (length requests))
   putStrLn (label ++ " requests " ++ show (length requests))
   pure result
 
-failure :: HTTP.Manager -> String -> BL.ByteString -> Maybe BL.ByteString -> Reply -> Failure -> IO ()
-failure manager label input expected reply reason = do
-  actual <- exchange manager label input expected reply
+failure :: String -> BL.ByteString -> Maybe BL.ByteString -> Reply -> Failure -> IO ()
+failure label input expected reply reason = do
+  actual <- exchange label input expected reply
   -- Exact closed errors assert no result, input, image data, header or raw body escapes.
   check (label ++ " redacted failure") (either (== reason) (const False) actual)
 
